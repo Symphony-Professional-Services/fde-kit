@@ -34,10 +34,47 @@ This skill needs a shell-capable agent and `python3` (standard library only). Co
 2. **Style with semantic tokens only**: `var(--background)`, `var(--foreground)`, `var(--accent)`, `var(--space-3)`... Use `--sds-*` primitives only for chart series or brand illustrations.
 3. **Run the audit before calling UI work done:**
    ```bash
-   python3 <this-skill>/scripts/token_audit.py <app-ui-dir>
+   python3 <this-skill>/scripts/token_audit.py <app-ui-dir> --strict --strict-tailwind
    ```
-   It reports raw color literals (with the SDS replacement), legacy variable names, undefined `var(--x)`, a missing or outdated vendored token file, and `alert/confirm/prompt` calls. Warn-only by default, `--strict` exits non-zero.
+   It reports raw color literals (`hex`, `rgb/hsl/oklch/oklab/color-mix/hwb`, with SDS replacements), legacy variable names, undefined `var(--x)`, a missing or outdated vendored token file, `window/self/globalThis.alert/confirm/prompt` calls, and (with `--strict-tailwind`) stock Tailwind color palettes, `white`/`black` color utilities, and color opacity modifiers (`bg-primary/80`, `border-border/50`). Warn-only by default, `--strict` exits non-zero.
 4. **Check it renders** in light **and** dark, spacious **and** condensed, and screenshot both themes.
+
+## Private Symphony shadcn/ui Registry (`@symphony/*`)
+
+For React + Tailwind FDE apps, prefer installing formally verified SDS primitives and signature blocks from `Sean-Koval-Sym/symphony-ui-registry` instead of authoring bespoke components from scratch.
+
+1. Add the `@symphony` namespace to `components.json`:
+   ```json
+   {
+     "registries": {
+       "@symphony": {
+         "url": "https://raw.githubusercontent.com/Sean-Koval-Sym/symphony-ui-registry/main/public/r/{name}.json",
+         "headers": {
+           "Authorization": "Bearer ${SYMPHONY_REGISTRY_TOKEN}"
+         }
+       }
+     }
+   }
+   ```
+   Export a GitHub PAT with **Contents: Read-only** (`SYMPHONY_REGISTRY_TOKEN`) and **Authorize SAML SSO** if mirrored under `SymphonyOSF`.
+
+2. Install tokens, primitives, or signature blocks:
+   ```bash
+   # Tailwind v4 apps (pulled automatically by any @symphony/* component):
+   npx shadcn@latest add @symphony/button @symphony/badge @symphony/card
+
+   # Legacy Tailwind v3.4+ apps (installs symphony-tokens.css + tailwind-preset-sds.cjs):
+   npx shadcn@latest add @symphony/tokens-tw3
+
+   # Signature FDE blocks (transitively pull required @symphony/* primitives):
+   npx shadcn@latest add @symphony/adk-extension-shell @symphony/kpi-strip @symphony/data-blotter @symphony/confirm-dialog
+   ```
+
+3. **Agent Discovery via shadcn MCP:**
+   ```bash
+   npx shadcn@latest mcp
+   ```
+   Exposes `@symphony/*` search, schema inspection, and install commands directly to MCP-capable coding agents when `components.json` and `SYMPHONY_REGISTRY_TOKEN` are configured.
 
 ## Semantic tokens (v1.0.0)
 

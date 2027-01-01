@@ -6,12 +6,14 @@
     python3 token_audit.py src/web --json               # machine-readable
 
 Checks
-  vendored   symphony-tokens.css is present and at the skill's current version
-  raw-color  hex / rgb() / hsl() literals outside the vendored token files
-             (each one is mapped to the matching SDS primitive when there is one)
-  legacy     v1 variable names (--bg-midnight, --accent-cyan, ...) -> SDS replacement
-  undefined  var(--x) that neither SDS nor the scanned code defines
-  dialog     window.alert/confirm/prompt (blocked in sandboxed extension iframes)
+  vendored        symphony-tokens.css is present and at the skill's current version
+  raw-color       hex / rgb() / hsl() / oklch() / oklab() / color-mix() / hwb() literals
+                  outside the vendored token files (mapped to matching SDS primitives)
+  legacy          v1 variable names (--bg-midnight, --accent-cyan, ...) -> SDS replacement
+  undefined       var(--x) that neither SDS nor the scanned code defines
+  dialog          window/self/globalThis.alert/confirm/prompt (blocked in sandboxed iframes)
+  tailwind-color  (--strict-tailwind) stock Tailwind color scales, white/black color
+                  utilities, and color opacity modifiers (e.g. bg-primary/80)
 
 Skips node_modules, build output, coverage, minified bundles and the vendored
 token files themselves. Standard library only, so it runs from verify.sh anywhere.
@@ -31,19 +33,40 @@ EXTS = {".css", ".scss", ".less", ".html", ".htm", ".js", ".jsx", ".mjs", ".ts",
         ".j2", ".jinja", ".jinja2", ".hbs"}
 SKIP_DIRS = {"node_modules", "dist", "build", "coverage", "htmlcov", ".git", ".next", "target", "__pycache__",
              ".venv", "venv"}
-VENDORED = {"symphony-tokens.css", "symphony-tokens-legacy.css", "tailwind-preset.cjs"}
+VENDORED = {"symphony-tokens.css", "symphony-tokens-legacy.css", "tailwind-preset.cjs", "tailwind-preset-sds.cjs"}
 MINIFIED_LINE = 1500  # bundles (e.g. compiled ADK) have huge lines; skip them
 # Custom properties that libraries set at runtime, so they are never defined in source.
 RUNTIME_VAR_PREFIXES = ("--radix-", "--tw-", "--sonner-", "--vaul-")
 
 HEX = re.compile(r"(?<![&\w])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-fA-F\w-])")
-FUNC = re.compile(r"\b(?:rgba?|hsla?)\(\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[, ]\s*[\d.]+%?", re.I)
+FUNC = re.compile(
+    r"\b(?:(?:rgba?|hsla?)\(\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[, ]\s*[\d.]+%?|(?:oklch|oklab|color-mix|hwb)\s*\()",
+    re.I,
+)
 VAR_USE = re.compile(r"var\(\s*(--[\w-]+)")
 VAR_DEF = re.compile(r"(?<![\w-])(--[\w-]+)\s*:")
-DIALOG = re.compile(r"\b(?:window\.)?(?<![.\w])(alert|confirm|prompt)\s*\(")
+DIALOG = re.compile(r"(?<![.\w])(?:(?:window|self|globalThis)\.)?(alert|confirm|prompt)\s*\(")
 # '#' + digits in JS/HTML that are not colors (ids, anchors, entities) are hard to tell apart;
 # only count a hex as a color when it looks like one in context.
 COLOR_CTX = re.compile(r"(color|background|border|fill|stroke|shadow|outline|gradient|:\s*$|['\"]\s*$)", re.I)
+
+TW_COLOR_PREFIX = (
+    r"(?:bg|text|border|ring|outline|divide|decoration|accent|caret|placeholder|fill|stroke|from|to|via)"
+)
+TW_VARIANT_PREFIX = r"(?:(?:[a-zA-Z0-9\[\]()_>-]+:)*)"
+TW_STOCK_PALETTES = (
+    r"(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|"
+    r"cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)"
+)
+TW_STOCK_COLOR = re.compile(
+    rf"(?<![\w-]){TW_VARIANT_PREFIX}{TW_COLOR_PREFIX}-{TW_STOCK_PALETTES}-\d{{2,3}}(?:/(?:\d{{1,3}}|\[[^\]]+\]))?(?![\w-])"
+)
+TW_WHITE_BLACK = re.compile(
+    rf"(?<![\w-]){TW_VARIANT_PREFIX}{TW_COLOR_PREFIX}-(?:white|black)(?:/(?:\d{{1,3}}|\[[^\]]+\]))?(?![\w-])"
+)
+TW_COLOR_OPACITY = re.compile(
+    rf"(?<![\w-]){TW_VARIANT_PREFIX}{TW_COLOR_PREFIX}-(?!(?:xs|sm|base|lg|xl|[2-9]xl)/)(?:\[[^\]]+\]|[a-z][a-z0-9-]*)/(?:\d{{1,3}}|\[[^\]]+\])(?![\w-])"
+)
 
 
 def norm_hex(h: str) -> str:
@@ -95,6 +118,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--strict", action="store_true", help="exit 1 when anything is found")
+    ap.add_argument(
+        "--strict-tailwind",
+        action="store_true",
+        help="flag stock Tailwind color palettes, white/black color utilities, and color opacity modifiers",
+    )
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--top", type=int, default=12, help="rows per section in the text report")
     args = ap.parse_args()
@@ -130,15 +158,21 @@ def main():
                     continue
                 findings["raw-color"].append((loc, norm_hex(m.group())))
             for m in FUNC.finditer(line):
-                findings["raw-color"].append((loc, m.group().split("(")[0].lower() + "(...)"))
+                findings["raw-color"].append((loc, m.group().split("(")[0].strip().lower() + "(...)"))
             app_defined.update(VAR_DEF.findall(line))
             for v in VAR_USE.findall(line):
                 var_uses.append((loc, v))
-            if f.suffix in (".js", ".jsx", ".mjs", ".ts", ".tsx", ".html", ".htm", ".vue", ".svelte"):
+            if f.suffix in (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".htm", ".vue", ".svelte"):
                 for m in DIALOG.finditer(line):
-                    if "." in line[max(0, m.start() - 1):m.start()]:
-                        continue
                     findings["dialog"].append((loc, m.group(1)))
+            if args.strict_tailwind:
+                seen_spans = set()
+                for tw_re in (TW_STOCK_COLOR, TW_WHITE_BLACK, TW_COLOR_OPACITY):
+                    for m in tw_re.finditer(line):
+                        span = (m.start(), m.end())
+                        if span not in seen_spans:
+                            seen_spans.add(span)
+                            findings["tailwind-color"].append((loc, m.group()))
 
     for loc, v in var_uses:
         if v in legacy:
@@ -197,8 +231,12 @@ def report(findings, by_hex, semantic_by_hex, scanned, skipped, vendored, curren
                 hint = "replace with a token (use the -subtle tokens for tints)"
             print(f"  {n:5d}  {val:<9} {hint}")
 
-    for key, title in (("legacy", "legacy v1 variables"), ("undefined", "undefined custom properties"),
-                       ("dialog", "native dialogs (blocked in extension iframes)")):
+    for key, title in (
+        ("legacy", "legacy v1 variables"),
+        ("undefined", "undefined custom properties"),
+        ("dialog", "native dialogs (blocked in extension iframes)"),
+        ("tailwind-color", "non-SDS Tailwind color utilities (stock palettes, white/black, opacity modifiers)"),
+    ):
         items = findings.get(key, [])
         if not items:
             continue
